@@ -1,0 +1,81 @@
+rules_version = '2';
+
+// ServeNear Firestore security rules.
+// Deploy with:  firebase deploy --only firestore:rules
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function userData() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function isAdmin() {
+      return signedIn() && userData().role == 'admin';
+    }
+
+    function isApprovedProvider() {
+      return signedIn()
+        && userData().role == 'provider'
+        && userData().isApproved == true
+        && userData().isActive == true;
+    }
+
+    // ---- Users ----
+    match /users/{uid} {
+      allow read: if signedIn() && (request.auth.uid == uid || isAdmin());
+
+      // Self-registration: never admin, never pre-approved providers.
+      allow create: if signedIn() && request.auth.uid == uid
+        && request.resource.data.role in ['customer', 'provider']
+        && request.resource.data.isActive == true
+        && request.resource.data.isApproved == (request.resource.data.role == 'customer');
+
+      // Owners may edit only their profile fields; admins may change status.
+      allow update: if signedIn() && (
+        (request.auth.uid == uid
+          && request.resource.data.diff(resource.data).affectedKeys()
+               .hasOnly(['name', 'phone', 'city']))
+        || isAdmin()
+      );
+    }
+
+    // ---- Categories ----
+    match /categories/{id} {
+      allow read: if signedIn();
+      allow write: if isAdmin();
+    }
+
+    // ---- Services ----
+    match /services/{id} {
+      allow read: if signedIn();
+      allow create: if isApprovedProvider()
+        && request.resource.data.providerId == request.auth.uid;
+      allow update, delete: if signedIn()
+        && (resource.data.providerId == request.auth.uid || isAdmin());
+    }
+
+    // ---- Bookings ----
+    match /bookings/{id} {
+      allow read: if signedIn() && (
+        resource.data.customerId == request.auth.uid
+        || resource.data.providerId == request.auth.uid
+        || isAdmin()
+      );
+
+      allow create: if signedIn()
+        && request.resource.data.customerId == request.auth.uid
+        && request.resource.data.status == 'pending';
+
+      // Customers may cancel; providers may accept/reject/complete/cancel.
+      allow update: if signedIn() && (
+        (resource.data.customerId == request.auth.uid
+          && request.resource.data.status == 'cancelled')
+        || resource.data.providerId == request.auth.uid
+      );
+    }
+  }
+}
